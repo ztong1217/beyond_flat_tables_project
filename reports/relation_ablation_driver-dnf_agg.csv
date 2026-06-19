@@ -1,0 +1,7 @@
+config,auc_mean,auc_std,ap_mean
+entity-only,0.5823,0.0644,0.7541
++qualifying,0.7239,0.0149,0.8488
++results,0.731,0.0127,0.8606
++standings,0.7355,0.0333,0.8551
++all-1hop,0.7374,0.0251,0.8648
++all-1hop (no-temporal),0.7295,0.0199,0.8557

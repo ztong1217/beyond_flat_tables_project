@@ -1,0 +1,361 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{geometry}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\geometry{margin=2.4cm}
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf}
+
+\title{\textbf{Au-delà des tables plates : anatomie de l'avantage relationnel}\\[2mm]
+\large Une enquête empirique, pas à pas, sur le benchmark RelBench \texttt{rel-f1}}
+\author{Tong Zheng\\[1mm]\small Encadrant : Nikola Simidjievski}
+\date{Juin 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+La plupart des chaînes d'apprentissage automatique commencent par \emph{aplatir}
+une base de données relationnelle --- un ensemble de tables liées par des clés
+primaires et étrangères --- en une unique matrice de caractéristiques, au moyen de
+jointures et d'agrégations. Cette étape supprime la structure relationnelle. Nous
+cherchons à savoir si cette structure porte un signal prédictif et, surtout, \emph{où}.
+Plutôt que de comparer simplement un modèle tabulaire à un réseau de neurones sur
+graphe (GNN) --- une comparaison qui confond le \emph{type de modèle} et
+\emph{l'usage de la structure} --- nous traitons la structure relationnelle comme une
+\emph{variable de contrôle} et la démontons pièce par pièce le long de trois axes :
+la profondeur (nombre de sauts), la largeur (quelles tables) et le contenu (temporel
+ou purement structurel). Sur deux tâches du jeu \texttt{rel-f1}, nous montrons que la
+totalité de l'avantage relationnel est portée par un sous-graphe minuscule et
+superficiel : \textbf{une seule table voisine, à un seul saut}. Un GNN qui ne voit que
+\texttt{drivers + results} égale, voire dépasse, le GNN qui exploite les neuf tables
+sur deux sauts. La leçon n'est pas « la structure compte » (c'est le cas), mais
+\emph{où} elle compte --- et que la machinerie complète de l'apprentissage profond
+relationnel est ici surdimensionnée.
+\end{abstract}
+
+\section{Introduction et question de recherche}
+
+Les données du monde réel résident rarement dans une seule table. Elles vivent dans
+des bases de données relationnelles : plusieurs tables interconnectées, où les entités
+sont reliées par des relations clé primaire / clé étrangère (PK/FK). La recette
+dominante en apprentissage automatique consiste à \emph{aplatir} ces données --- une
+table par entité, enrichie de caractéristiques agrégées construites à la main (taux
+récents, comptages sur les lignes liées) --- avant d'entraîner un modèle tabulaire.
+
+L'\emph{apprentissage profond relationnel} (\emph{Relational Deep Learning}, RDL)
+propose au contraire de traiter la base comme un \emph{graphe hétérogène temporel} :
+un type de nœud par table, un type d'arête par lien PK/FK. Un réseau de neurones sur
+graphe (GNN) apprend alors conjointement à partir des attributs des entités et de la
+structure inter-tables, sans agrégation manuelle.
+
+\paragraph{Question de recherche.} Modéliser explicitement la structure relationnelle
+améliore-t-il la performance prédictive par rapport aux approches sur table plate ---
+et si oui, \emph{d'où} vient précisément cet avantage ? Notre contribution n'est pas de
+répondre « oui » (résultat attendu et déjà connu), mais de \emph{localiser} l'avantage
+et d'en proposer une anatomie reproductible.
+
+\section{Cadre expérimental}
+
+\paragraph{Benchmark.} RelBench (\texttt{relbench 2.1.2}), jeu de données
+\texttt{rel-f1} : neuf tables de Formule~1 (résultats, qualifications, classements,
+courses, circuits, écuries\ldots) reliées par des clés PK/FK.
+
+\paragraph{Tâches.} Deux tâches de classification binaire au niveau du pilote :
+\begin{itemize}
+  \item \texttt{driver-top3} --- le pilote se qualifiera-t-il dans le top~3 lors des
+  30~prochains jours ? (1\,353 / 588 / 726 exemples en entraînement / validation /
+  test, $\sim$17~\% de positifs) ;
+  \item \texttt{driver-dnf} --- le pilote n'achèvera-t-il pas une course (DNF) dans
+  les 30~prochains jours ? (11\,411 exemples d'entraînement).
+\end{itemize}
+Les découpages sont temporels (entraînement sur le passé, test sur l'avenir).
+
+\paragraph{Évaluation.} La même fonction \texttt{task.evaluate} est utilisée pour tous
+les modèles. La métrique principale est l'\textbf{AUROC} (aire sous la courbe ROC),
+fondée sur le rang : elle est robuste au déséquilibre des classes et invariante à la
+convention de polarité des étiquettes. Sauf indication contraire, les résultats des
+GNN sont des moyennes $\pm$ écart-type sur trois graines aléatoires.
+
+\paragraph{Modèles.}
+\begin{itemize}
+  \item \emph{Lignes de base plates} : XGBoost et LightGBM sur les seules
+  caractéristiques de la table d'entité, avec optimisation d'hyperparamètres par
+  Optuna (protocole du papier RelBench).
+  \item \emph{Modèle relationnel} : l'architecture de référence de RelBench,
+  \texttt{HeteroGraphSAGE} --- un encodeur par table (ResNet de PyTorch-Frame), un
+  encodeur temporel sinusoïdal de l'écart $(\text{temps de la requête} - \text{temps
+  du nœud})$, puis $k$ couches de passage de messages hétérogène sur le graphe PK/FK,
+  et une tête linéaire.
+\end{itemize}
+
+\section{Méthodologie : la structure comme variable de contrôle}
+
+La comparaison usuelle « arbre sur table plate » contre « GNN sur graphe » fait varier
+\emph{deux} choses à la fois : le type de modèle et l'usage de la structure. Elle ne
+permet donc pas d'attribuer un éventuel gain à la structure elle-même. Notre démarche
+consiste à \textbf{fixer le modèle} (toujours le GNN) et à ne faire varier que la
+quantité de structure qu'il peut voir, selon trois axes :
+\begin{description}
+  \item[Profondeur] le nombre de sauts de voisinage échantillonnés (de 0 à 2) ;
+  \item[Largeur] le sous-ensemble de tables voisines auquel le graphe est restreint ;
+  \item[Contenu] la présence ou non de l'encodeur temporel (le « quand » des lignes
+  liées, par opposition au simple « quelles lignes existent »).
+\end{description}
+Chaque expérience est motivée par la précédente : c'est une enquête, présentée
+ci-dessous en cinq actes.
+
+\section{Résultats : une enquête en cinq actes}
+
+\subsection{Acte~0 --- l'expérience évidente (et pourquoi je m'en méfie)}
+
+On entraîne les modèles plats et le GNN complet, puis on compare
+(figure~\ref{fig:main}).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+Tâche & XGBoost & LightGBM & \textbf{GNN complet} \\
+\midrule
+\texttt{top3} (AUROC) & 0,609 & 0,689 & \textbf{0,797} \\
+\texttt{dnf}  (AUROC) & 0,607 & 0,662 & \textbf{0,726} \\
+\bottomrule
+\end{tabular}
+\caption{Le GNN relationnel surpasse la meilleure ligne de base plate de
+\textbf{+10,8} (top3) et \textbf{+6,4} (dnf) points d'AUROC, sans aucune
+caractéristique construite à la main.}
+\label{tab:main}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.86\linewidth]{fig1_main_comparison.png}
+\caption{Acte~0 : lignes de base plates contre GNN complet, sur les deux tâches.}
+\label{fig:main}
+\end{figure}
+
+\paragraph{\ldots mais cette comparaison change deux choses à la fois} --- le type de
+modèle (arbre $\rightarrow$ réseau de neurones) \emph{et} l'usage de la structure. Elle
+ne peut donc pas, à elle seule, établir que c'est \emph{la structure} qui aide. C'est
+ici que la plupart des études s'arrêtent ; la suite de ce rapport est précisément la
+partie qui ne s'arrête pas.
+
+\subsection{Acte~1 --- transformer la structure en curseur \textit{(jusqu'où ?)}}
+
+On fixe le modèle (toujours le GNN) et on ne fait varier que le nombre de
+\textbf{sauts}. À 0~saut, il n'y a aucun passage de messages : le modèle ne voit que la
+table d'entité --- un contrôle \emph{sans structure} qui conserve pourtant la même
+architecture.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Sauts & \texttt{top3} AUROC & \texttt{dnf} AUROC \\
+\midrule
+0 (sans structure) & $0,564 \pm 0,106$ & $0,582 \pm 0,064$ \\
+\textbf{1} & $\mathbf{0,823 \pm 0,031}$ & $\mathbf{0,743 \pm 0,010}$ \\
+2 (défaut complet) & $0,786 \pm 0,016$ & $0,726 \pm 0,040$ \\
+\bottomrule
+\end{tabular}
+\caption{Courbe « dose-réponse » de la structure : même architecture, seule la
+profondeur du voisinage varie.}
+\label{tab:depth}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\linewidth]{fig2_structure_dose.png}
+\caption{Acte~1 : l'AUROC en fonction du nombre de sauts, sur les deux tâches. Le
+schéma est identique : 0~saut $\approx$ hasard ; 1~saut fait un bond au-dessus de la
+ligne de base plate ; le 2\textsuperscript{e} saut n'apporte rien.}
+\label{fig:depth}
+\end{figure}
+
+\paragraph{Deux surprises.}
+\begin{enumerate}
+  \item \textbf{La structure est bien la cause.} Même modèle, mêmes caractéristiques ;
+  en retirant les voisins, la performance s'effondre au niveau du hasard (0,56 / 0,58,
+  une graine passant même sous 0,5). Le gain de l'Acte~0 venait donc de la structure,
+  non du réseau de neurones.
+  \item \textbf{Le signal est \emph{superficiel}.} Un deuxième saut n'apporte rien ---
+  et sur \texttt{dnf} il \emph{nuit} : 1~saut ($0,743 \pm 0,010$) dépasse 2~sauts
+  ($0,726 \pm 0,040$) tout en étant quatre fois plus stable. Moins de graphe, et un
+  modèle meilleur et plus régulier.
+\end{enumerate}
+
+\paragraph{Question suivante.} Si un seul saut suffit, \emph{que contient ce saut} ?
+
+\subsection{Acte~2 --- quelle relation porte le signal ? \textit{(quelle table ?)}}
+
+Un pilote n'est qu'à un saut de trois tables seulement : \texttt{results},
+\texttt{qualifying} et \texttt{standings}. On restreint donc le GNN à la table d'entité
+\textbf{plus une seule table voisine à la fois} (figure~\ref{fig:ablation}).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Ce que voit le GNN & \texttt{top3} AUROC & \texttt{dnf} AUROC \\
+\midrule
+entité seule & $0,564 \pm 0,106$ & $0,582 \pm 0,064$ \\
++ \texttt{qualifying} & $0,816 \pm 0,022$ & $0,724 \pm 0,015$ \\
++ \texttt{results} & $\mathbf{0,842 \pm 0,001}$ & $0,731 \pm 0,013$ \\
++ \texttt{standings} & $0,844 \pm 0,017$ & $0,736 \pm 0,033$ \\
++ les trois (1-saut complet) & $0,841 \pm 0,021$ & $0,737 \pm 0,025$ \\
+\bottomrule
+\end{tabular}
+\caption{Ablation par table à 1~saut, sur les deux tâches. \emph{Chaque} table
+voisine, prise seule, récupère la quasi-totalité de l'avantage ; les ajouter toutes ne
+fait pas mieux que la meilleure prise isolément.}
+\label{tab:relation}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.82\linewidth]{fig3_relation_ablation_driver-top3.png}\\[1mm]
+\includegraphics[width=0.82\linewidth]{fig3_relation_ablation_driver-dnf.png}
+\caption{Acte~2--4 : anatomie de l'avantage à 1~saut (\texttt{top3} en haut,
+\texttt{dnf} en bas). Les barres des tables uniques atteignent ou dépassent la ligne
+du \emph{GNN complet} (rouge, 2~sauts, 9~tables) ; la barre « sans temporel » (orange)
+reste au-dessus de LightGBM.}
+\label{fig:ablation}
+\end{figure}
+
+\paragraph{Réponse.} L'avantage est \textbf{épars} (\emph{sparse}) sur les deux
+tâches : n'importe quelle table liée, à elle seule, suffit ; sur \texttt{top3},
+\texttt{+results} est de surcroît remarquablement stable ($\pm 0,001$). Le signal ne
+vient pas de « toute la base », mais d'une ou deux tables.
+
+\paragraph{Question suivante.} Au sein de cette table, le GNN effectue-t-il un
+raisonnement relationnel astucieux, ou se contente-t-il de lire des chiffres récents ?
+
+\subsection{Acte~3 --- raisonnement, ou simple lecture des lignes récentes ?
+\textit{(quel type de signal ?)}}
+
+Les voisins à 1~saut apportent deux choses : le \emph{contenu} des lignes récentes
+liées (positions d'arrivée, points, grille) et l'information temporelle explicite
+(\emph{quand} ces lignes se sont produites). On retire l'encodeur temporel du modèle
+1-saut complet : on conserve les lignes liées, on supprime le « quand ».
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+GNN 1-saut complet & \texttt{top3} AUROC & \texttt{dnf} AUROC \\
+\midrule
+avec encodage temporel & $0,841 \pm 0,021$ & $0,737 \pm 0,025$ \\
+\textbf{sans encodage temporel} & $\mathbf{0,767 \pm 0,030}$ & $0,730 \pm 0,020$ \\
+\midrule
+contribution du temps & $+0,074$ & $+0,007$ \\
+\bottomrule
+\end{tabular}
+\caption{Axe « contenu » : retirer le temps coûte beaucoup sur \texttt{top3} mais
+presque rien sur \texttt{dnf}.}
+\label{tab:temporal}
+\end{table}
+
+\paragraph{Réponse.} Sans aucune information temporelle, le modèle reste très
+au-dessus de LightGBM et de l'entité seule : l'essentiel de l'avantage provient donc de
+\textbf{l'agrégation du contenu des lignes récentes directement liées}, et non d'un
+raisonnement relationnel profond multi-sauts. Le « quand » explicite ne fait que
+moduler ce signal --- et de façon \emph{très différente selon la tâche}. Pour
+\texttt{top3}, prédire la « forme » en qualification dépend fortement de la récence
+($+0,074$) ; pour \texttt{dnf}, savoir \emph{quelles} courses récentes existent suffit
+presque entièrement, le timing n'ajoutant que $+0,007$. Le GNN réalise, de fait, une
+agrégation (temporelle pour \texttt{top3}, surtout structurelle pour \texttt{dnf}) sur
+une seule table.
+
+\subsection{Acte~4 --- la conclusion : minimal $\geq$ maximal}
+
+En réunissant les trois axes, le plus petit modèle relationnel possible ---
+\texttt{drivers + results}, un saut, avec encodage temporel --- égale ou dépasse déjà
+le GNN complet qui consomme les neuf tables sur deux sauts.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+Modèle & Tables & Sauts & \texttt{top3} & \texttt{dnf} \\
+\midrule
+LightGBM (plat) & 1 (entité) & 0 & 0,689 & 0,662 \\
+\textbf{RDL minimal} (\texttt{+results}) & \textbf{2} & \textbf{1} & $\mathbf{0,842}$ & $\mathbf{0,731}$ \\
+GNN complet (défaut) & 9 & 2 & $0,786$ & $0,726$ \\
+\bottomrule
+\end{tabular}
+\caption{Sur les deux tâches, le modèle minimal (une seule table voisine, un saut)
+égale ou dépasse le GNN complet à neuf tables et deux sauts (AUROC de test).}
+\label{tab:minimal}
+\end{table}
+
+Sur les deux tâches, la machinerie complète du graphe hétérogène résout un problème qui
+réside dans un voisinage à deux tables et un saut.
+
+\section{Discussion}
+
+\paragraph{La structure compte, mais localement.} Sur \texttt{rel-f1}, l'avantage
+relationnel est épars (une table), superficiel (un saut) et essentiellement une
+agrégation temporelle du contenu des lignes liées. Le passage de messages profond sur
+toute la base n'est pas ce qui porte les chiffres.
+
+\paragraph{Conséquence pratique.} On peut identifier un \emph{sous-schéma prédictif
+minimal} et obtenir toute la précision avec un modèle bien plus petit, plus rapide,
+plus stable et plus interprétable --- voire reproduire l'essentiel avec une seule
+caractéristique agrégée bien choisie, sur des outils tabulaires classiques.
+
+\paragraph{Pourquoi un saut suffit-il ici ?} Les tâches considérées sont des
+prédictions de \emph{forme récente} d'un pilote ; or cette forme est entièrement
+contenue dans ses propres lignes récentes (résultats, qualifications), à un saut. Les
+chemins PK/FK longs (pilote $\rightarrow$ course $\rightarrow$ autres pilotes) n'ajoutent
+pas d'information pertinente, et le second saut introduit surtout du bruit.
+
+\section{Conclusion et perspectives}
+
+Nous avons proposé une \emph{anatomie} de l'avantage relationnel plutôt qu'une simple
+confirmation de son existence. En transformant la structure en variable de contrôle et
+en la démontant selon la profondeur, la table et le contenu, nous montrons que tout
+l'avantage du GNN sur \texttt{rel-f1} tient dans un voisinage minuscule (une à deux
+tables, un saut), de nature essentiellement temporelle. La contribution transférable
+est la \emph{méthode} --- « régler la structure, puis ablater » --- plus que le résultat
+particulier.
+
+\paragraph{Limites.} Deux tâches au niveau du pilote, sur un seul jeu de données. La
+question naturelle est de savoir si l'avantage reste aussi superficiel sur des tâches
+où les chemins relationnels longs sont intuitivement importants (par exemple la
+recommandation, utilisateur $\rightarrow$ article $\rightarrow$ utilisateur). Un réglage
+équitable des hyperparamètres du GNN (les chiffres actuels en constituent une borne
+inférieure) et un plus grand nombre de graines aléatoires renforceraient encore les
+conclusions.
+
+\paragraph{Reproductibilité.} L'ensemble du code tient dans un unique notebook,
+\texttt{notebooks/rel-f1\_structure\_anatomy.ipynb}, organisé en une boîte à outils
+(graphe, modèle, boucle d'entraînement) puis un acte par expérience. Toutes les
+expériences passent par une seule fonction,
+\texttt{train\_and\_eval(num\_neighbors, seed, use\_temporal)}, à laquelle on fournit
+le graphe complet ou un sous-graphe selon l'axe d'ablation étudié.
+
+\begin{thebibliography}{9}
+\bibitem{relbench} J.~Robinson \emph{et al.}, \emph{RelBench: A Benchmark for Deep
+Learning on Relational Databases}, arXiv:2407.20060, 2024.
+\bibitem{rdl} V.~P.~Dwivedi \emph{et al.}, \emph{Relational Deep Learning: Challenges,
+Foundations and Next-Generation Architectures}, 2025.
+\end{thebibliography}
+
+\end{document}
